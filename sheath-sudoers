@@ -1,0 +1,10 @@
+# Sheath app sudoers configuration
+# This allows the Sheath app to run Karabiner daemon and kanata without password prompts
+#
+# To install:
+# 1. Run: sudo visudo -f /etc/sudoers.d/sheath
+# 2. Copy these lines (replacing 'ronini' with your username if different)
+# 3. Save and exit
+
+ronini ALL=(ALL) NOPASSWD: /Library/Application\ Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon
+ronini ALL=(ALL) NOPASSWD: /Users/ronini/.config/kanata/kanata
