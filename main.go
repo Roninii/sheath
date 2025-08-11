@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/getlantern/systray"
 )
@@ -16,6 +17,21 @@ var (
 )
 
 func main() {
+	// Set up logging to file
+	logFile, err := os.OpenFile("/tmp/sheath.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		log.Printf("Failed to open log file: %v", err)
+	} else {
+		// Log to both file and stdout
+		log.SetOutput(logFile)
+		defer logFile.Close()
+	}
+	
+	log.Println("===== Sheath starting =====")
+	log.Printf("Running as user: %s", os.Getenv("USER"))
+	log.Printf("SUDO_USER: %s", os.Getenv("SUDO_USER"))
+	log.Printf("Executable: %s", os.Args[0])
+	
 	// Start the Karabiner VirtualHIDDevice Daemon
 	go startKarabinerDaemon()
 
@@ -24,10 +40,13 @@ func main() {
 
 func startKarabinerDaemon() {
 	daemonPath := "/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
-	cmd := exec.Command("sudo", daemonPath)
+	
+	// First try with sudo -n
+	cmd := exec.Command("sudo", "-n", daemonPath)
 	
 	if err := cmd.Start(); err != nil {
-		log.Printf("Failed to start Karabiner daemon: %v", err)
+		log.Printf("Failed to start Karabiner daemon with sudo -n: %v", err)
+		// Skip osascript for daemon - it will prompt on first Kanata enable instead
 		return
 	}
 	
@@ -96,48 +115,99 @@ func startKanata() {
 		return
 	}
 	
-	// On macOS, Kanata requires sudo to access HID devices
-	kanataProcess = exec.Command("sudo", "-n", kanataPath, "--cfg", configPath)
+	// Check if we're running from Terminal (TERM environment variable is set)
+	// or if we have valid sudo credentials
+	isTerminal := os.Getenv("TERM") != ""
+	log.Printf("TERM env: %s, isTerminal: %v", os.Getenv("TERM"), isTerminal)
 	
-	// Capture stdout and stderr for debugging
-	kanataProcess.Stdout = os.Stdout
-	kanataProcess.Stderr = os.Stderr
+	// Only try sudo -n if we're in a terminal
+	if isTerminal {
+		log.Println("Running from terminal, trying sudo -n...")
+		kanataProcess = exec.Command("sudo", "-n", kanataPath, "--cfg", configPath)
+		kanataProcess.Stdout = os.Stdout
+		kanataProcess.Stderr = os.Stderr
+		
+		err = kanataProcess.Start()
+		if err == nil {
+			log.Printf("Kanata started with PID: %d", kanataProcess.Process.Pid)
+			
+			// Monitor the process in a goroutine
+			go func() {
+				if err := kanataProcess.Wait(); err != nil {
+					log.Printf("Kanata process exited: %v", err)
+				}
+				kanataProcess = nil
+			}()
+			return
+		}
+		log.Printf("sudo -n failed: %v", err)
+	}
 	
-	if err := kanataProcess.Start(); err != nil {
-		log.Printf("Failed to start Kanata with sudo: %v", err)
-		log.Println("Note: Kanata requires sudo access to keyboard devices on macOS.")
-		log.Println("Please ensure you've granted sudo permissions or run the app with appropriate privileges.")
+	// For GUI launches or if sudo -n failed, use osascript
+	log.Println("Using osascript approach for GUI launch...")
+	
+	// For GUI launches, use osascript with a proper detached background process
+	// Let's try a different approach - write a launcher script and execute it
+	launcherScript := fmt.Sprintf(`#!/bin/bash
+%s --cfg %s &>/tmp/kanata.log &
+echo $! > /tmp/kanata.pid
+`, kanataPath, configPath)
+	
+	launcherPath := "/tmp/kanata_launcher.sh"
+	if err := os.WriteFile(launcherPath, []byte(launcherScript), 0755); err != nil {
+		log.Printf("Failed to write launcher script: %v", err)
+		return
+	}
+	
+	script := fmt.Sprintf(`do shell script "bash %s" with administrator privileges`, launcherPath)
+	log.Printf("Running osascript with script: %s", script)
+	
+	oscaCmd := exec.Command("osascript", "-e", script)
+	output, err := oscaCmd.CombinedOutput()
+	if err != nil {
+		log.Printf("Failed to start Kanata with osascript: %v", err)
+		log.Printf("Osascript stderr/stdout: %s", string(output))
 		kanataProcess = nil
 		return
 	}
 	
-	log.Printf("Kanata started with PID: %d", kanataProcess.Process.Pid)
+	log.Printf("Osascript completed. Output: %s", string(output))
 	
-	// Monitor the process in a goroutine
-	go func() {
-		if err := kanataProcess.Wait(); err != nil {
-			log.Printf("Kanata process exited: %v", err)
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				log.Printf("Exit code: %d", exitErr.ExitCode())
-			}
-		}
-		kanataProcess = nil
-	}()
+	// Check if PID file was created
+	time.Sleep(1 * time.Second)
+	if pidData, err := os.ReadFile("/tmp/kanata.pid"); err == nil {
+		log.Printf("Kanata started via osascript, PID: %s", string(pidData))
+	} else {
+		log.Printf("Could not read PID file: %v", err)
+	}
+	
+	kanataProcess = nil
 }
 
 func stopKanata() {
-	// Use killall -9 to forcefully kill all kanata processes
-	killCmd := exec.Command("sudo", "-n", "killall", "-9", "kanata")
-	if err := killCmd.Run(); err != nil {
-		// killall returns error if no process found, which is okay
-		log.Printf("killall result: %v", err)
+	// First try with sudo -n
+	cmd := exec.Command("sudo", "-n", "killall", "-9", "kanata")
+	err := cmd.Run()
+	
+	if err != nil {
+		log.Printf("Failed with sudo -n, trying osascript...")
+		
+		// Use osascript for GUI launches
+		// Also kill caffeinate if we used it
+		script := `do shell script "killall -9 kanata 2>/dev/null; killall caffeinate 2>/dev/null; true" with administrator privileges`
+		oscaCmd := exec.Command("osascript", "-e", script)
+		
+		output, err := oscaCmd.CombinedOutput()
+		if err != nil {
+			log.Printf("Failed to stop Kanata: %v", err)
+			log.Printf("Output: %s", string(output))
+			return
+		}
 	}
 	
-	// Also kill the sudo process if we have it
+	// Clean up tracked process if any
 	if kanataProcess != nil && kanataProcess.Process != nil {
-		if err := kanataProcess.Process.Kill(); err != nil {
-			log.Printf("Failed to kill sudo process: %v", err)
-		}
+		kanataProcess.Process.Kill()
 		kanataProcess = nil
 	}
 	
