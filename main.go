@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -14,6 +15,7 @@ import (
 var (
 	kanataProcess *exec.Cmd
 	canaryEnabled bool
+	canaryMenuItem *systray.MenuItem
 )
 
 func main() {
@@ -34,6 +36,9 @@ func main() {
 	
 	// Start the Karabiner VirtualHIDDevice Daemon
 	go startKarabinerDaemon()
+
+	// Start monitoring for external keyboards
+	go monitorExternalKeyboards()
 
 	systray.Run(onReady, onExit)
 }
@@ -64,15 +69,15 @@ func onReady() {
 	systray.SetTitle("Sheath")
 	systray.SetTooltip("Sheath Menubar App")
 
-	mCanary := systray.AddMenuItem("Canary", "Toggle Kanata keyboard configuration")
+	canaryMenuItem = systray.AddMenuItem("Canary", "Toggle Kanata keyboard configuration")
 	systray.AddSeparator()
 	mQuit := systray.AddMenuItem("Quit", "Quit the application")
 
 	go func() {
 		for {
 			select {
-			case <-mCanary.ClickedCh:
-				toggleCanary(mCanary)
+			case <-canaryMenuItem.ClickedCh:
+				toggleCanary(canaryMenuItem)
 			case <-mQuit.ClickedCh:
 				systray.Quit()
 			}
@@ -81,16 +86,25 @@ func onReady() {
 }
 
 func toggleCanary(menuItem *systray.MenuItem) {
+	// Check if external keyboard is connected before enabling
+	if !canaryEnabled && hasExternalKeyboard() {
+		log.Println("Cannot enable Canary: External keyboard is connected")
+		menuItem.SetTooltip("Cannot enable: External keyboard detected")
+		return
+	}
+	
 	canaryEnabled = !canaryEnabled
 	
 	if canaryEnabled {
 		menuItem.Check()
 		startKanata()
 		fmt.Println("Canary enabled")
+		menuItem.SetTooltip("Kanata keyboard configuration active")
 	} else {
 		menuItem.Uncheck()
 		stopKanata()
 		fmt.Println("Canary disabled")
+		menuItem.SetTooltip("Toggle Kanata keyboard configuration")
 	}
 }
 
@@ -212,6 +226,121 @@ func stopKanata() {
 	}
 	
 	log.Println("Kanata stopped")
+}
+
+func hasExternalKeyboard() bool {
+	// Use ioreg to detect HID keyboards
+	cmd := exec.Command("ioreg", "-r", "-c", "IOHIDDevice")
+	output, err := cmd.Output()
+	if err != nil {
+		log.Printf("Failed to run ioreg: %v", err)
+		return false
+	}
+
+	// Look for known external keyboard indicators
+	outputStr := string(output)
+	
+	// List of known external keyboard products
+	externalKeyboards := []string{
+		"Voyager",           // ZSA Voyager
+		"Moonlander",        // ZSA Moonlander
+		"ErgoDox",           // ErgoDox keyboards
+		"Planck",            // Planck keyboards
+		"Preonic",           // Preonic keyboards
+		"HHKB",              // Happy Hacking Keyboard
+		"Realforce",         // Topre Realforce
+		"Das Keyboard",      // Das Keyboard
+		"CODE Keyboard",     // CODE keyboards
+		"Ducky",             // Ducky keyboards
+		"Anne Pro",          // Anne Pro keyboards
+		"Keychron",          // Keychron keyboards
+		"NuPhy",             // NuPhy keyboards
+		"MX Keys",           // Logitech MX Keys
+		"K380",              // Logitech K380
+		"Magic Keyboard",    // Apple Magic Keyboard (external)
+	}
+	
+	// Check for external keyboards by product name
+	for _, kb := range externalKeyboards {
+		if strings.Contains(outputStr, "\"Product\" = \"" + kb) {
+			log.Printf("External keyboard detected: %s", kb)
+			return true
+		}
+	}
+	
+	// Also check for generic USB keyboards that aren't Apple Internal
+	// Split into device blocks
+	devices := strings.Split(outputStr, "+-o")
+	
+	for _, device := range devices {
+		// Skip if it's an Apple internal device
+		if strings.Contains(device, "Apple Internal Keyboard") ||
+		   strings.Contains(device, "Touch Bar") ||
+		   strings.Contains(device, "Keyboard Backlight") ||
+		   strings.Contains(device, "\"Transport\" = \"FIFO\"") ||
+		   strings.Contains(device, "\"Transport\" = \"SPU\"") ||
+		   strings.Contains(device, "\"Transport\" = \"Internal\"") {
+			continue
+		}
+		
+		// Check if it's a USB HID device that could be a keyboard
+		if strings.Contains(device, "\"Transport\" = \"USB\"") {
+			// Check for keyboard indicators
+			if strings.Contains(device, "\"PrimaryUsagePage\" = 1") && 
+			   strings.Contains(device, "\"PrimaryUsage\" = 6") {
+				log.Println("Generic USB keyboard detected")
+				return true
+			}
+			// Some keyboards don't report usage properly, check by name patterns
+			if strings.Contains(device, "Keyboard") && !strings.Contains(device, "Backlight") {
+				log.Println("USB device with 'Keyboard' in name detected")
+				return true
+			}
+		}
+	}
+	
+	return false
+}
+
+func monitorExternalKeyboards() {
+	// Wait for systray to be ready
+	time.Sleep(2 * time.Second)
+	
+	lastState := false
+	checkInterval := 2 * time.Second
+	
+	for {
+		hasExternal := hasExternalKeyboard()
+		
+		// Only act on state changes
+		if hasExternal != lastState {
+			lastState = hasExternal
+			
+			if hasExternal {
+				log.Println("External keyboard detected!")
+				
+				// If Canary is enabled, disable it
+				if canaryEnabled && canaryMenuItem != nil {
+					log.Println("Disabling Canary due to external keyboard")
+					
+					// Disable Canary
+					canaryEnabled = false
+					canaryMenuItem.Uncheck()
+					stopKanata()
+					
+					// Update tooltip to inform user
+					canaryMenuItem.SetTooltip("Disabled: External keyboard detected")
+				}
+			} else {
+				log.Println("No external keyboard detected")
+				if canaryMenuItem != nil {
+					canaryMenuItem.SetTooltip("Toggle Kanata keyboard configuration")
+				}
+			}
+		}
+		
+		time.Sleep(checkInterval)
+	}
 }
 
 func onExit() {
