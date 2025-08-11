@@ -1,0 +1,12 @@
+# Binaries
+sheath
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+
+# Logs
+*.log
