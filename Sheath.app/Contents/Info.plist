@@ -16,6 +16,8 @@
     <string>APPL</string>
     <key>CFBundleSignature</key>
     <string>????</string>
+    <key>CFBundleIconFile</key>
+    <string>Sheath</string>
     <key>LSMinimumSystemVersion</key>
     <string>10.12</string>
     <key>LSUIElement</key>

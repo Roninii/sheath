@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/getlantern/systray"
 )
+
+//go:embed sheath.png
+var iconData []byte
 
 var (
 	kanataProcess *exec.Cmd
@@ -66,7 +70,7 @@ func startKarabinerDaemon() {
 }
 
 func onReady() {
-	systray.SetTitle("Sheath")
+	systray.SetIcon(iconData)
 	systray.SetTooltip("Sheath Menubar App")
 
 	canaryMenuItem = systray.AddMenuItem("Canary", "Toggle Kanata keyboard configuration")
